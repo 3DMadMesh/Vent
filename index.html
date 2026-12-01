@@ -9,7 +9,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
-  :root { --bg:#121518; --card:#1c2126; --text:#e8eaed; --dim:#9aa3ab; --on:#3fb950; --off:#6e7681; --accent:#4c9aff; --warn:#d29922; }
+  :root { --bg:#121518; --card:#1c2126; --text:#e8eaed; --dim:#9aa3ab; --on:#3fb950; --off:#6e7681; --accent:#4c9aff; --warn:#d29922; --bad:#f85149; }
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; background:var(--bg); color:var(--text); font:16px/1.4 system-ui, sans-serif; max-width:520px; margin-inline:auto; }
   header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
@@ -22,6 +22,7 @@
   .big { font-size:30px; font-weight:600; margin:2px 0; }
   .sub { font-size:14px; color:var(--dim); }
   .sub.on { color:var(--on); }
+  .bad { color:var(--bad); } .ok { color:var(--on); }
   button { font:inherit; color:var(--text); background:var(--card); border:1px solid #2d333b; border-radius:10px; padding:14px; width:100%; }
   button:active { background:#262c33; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
@@ -32,6 +33,7 @@
   label { display:flex; justify-content:space-between; color:var(--dim); font-size:14px; }
   input[type=range] { width:100%; margin:10px 0 16px; accent-color:var(--accent); height:28px; }
   #msg { color:var(--warn); font-size:14px; min-height:1.4em; margin:8px 0 0; }
+  #health { font-size:13px; color:var(--dim); margin:-4px 0 8px; display:none; }
 </style>
 </head>
 <body>
@@ -49,6 +51,7 @@
   <div class="card"><div class="label">Inline fan</div><div class="big" id="fanSet">–</div><div class="sub" id="rpm">–</div></div>
   <div class="card"><div class="label">Window vent</div><div class="big" id="vent">–</div><div class="sub" id="mode">–</div></div>
 </section>
+<p id="health"></p>
 
 <section>
   <div class="row">
@@ -66,6 +69,13 @@
   <input type="range" id="mult" min="10" max="30" step="1" value="12">
   <label>Minimum when a printer fan is on <span id="minVal">–</span></label>
   <input type="range" id="minp" min="0" max="60" step="5" value="30">
+  <div id="runOnSettings" style="display:none">
+    <div class="label" style="margin:4px 0 8px">After the last print: keep the vent open and the fan running</div>
+    <label>Run-on time <span id="ronMinVal">–</span></label>
+    <input type="range" id="ronMin" min="0" max="60" step="1" value="10">
+    <label>Run-on fan speed <span id="ronPctVal">–</span></label>
+    <input type="range" id="ronPct" min="0" max="100" step="5" value="60">
+  </div>
 </section>
 
 <section id="servo" class="card" style="margin-top:16px; display:none">
@@ -146,14 +156,18 @@ function onDisconnected() {
 function show(dv) {
   if (dv.byteLength < 7) return;
   const f = dv.getUint8(0), q = dv.getUint8(1), a = dv.getUint8(2), fan = dv.getUint8(3), rpm = dv.getUint16(4, true);
+  const v4 = dv.byteLength >= 18;
+  const health = v4 ? dv.getUint8(16) : 0;
   $('qidi').textContent = q === 255 ? '–' : q + ' %';
   $('arco').textContent = a === 255 ? '–' : a + ' %';
   $('qidiOn').textContent = (f & 1) ? 'fan ON' : 'fan off';  $('qidiOn').className = 'sub' + ((f & 1) ? ' on' : '');
   $('arcoOn').textContent = (f & 2) ? 'fan ON' : 'fan off';  $('arcoOn').className = 'sub' + ((f & 2) ? ' on' : '');
   $('fanSet').textContent = fan + ' %';
-  $('rpm').textContent = rpm + ' RPM';
+  $('rpm').innerHTML = rpm + ' RPM' + ((health & 8) ? ' · <span class="bad">STALL</span>' : '');
   $('vent').textContent = (f & 4) ? 'Open' : 'Closed';
-  $('mode').textContent = (f & 8) ? 'Auto' : 'Manual';
+  let mode = (f & 8) ? 'Auto' : 'Manual';
+  if (v4 && (health & 16)) mode += ' · run-on ' + dv.getUint8(15) + ' min';
+  $('mode').textContent = mode;
   if (!sliderActive) { $('fan').value = fan; $('sliderVal').textContent = fan + ' %'; }
   if (dv.byteLength >= 13) showServo(dv);
   if (dv.byteLength >= 9) {
@@ -163,6 +177,18 @@ function show(dv) {
       $('mult').value = m;  $('multVal').textContent = '× ' + (m / 10).toFixed(1);
       $('minp').value = mn; $('minVal').textContent = mn + ' %';
     }
+  }
+  if (v4) {
+    $('runOnSettings').style.display = '';
+    if (!settingsActive) {
+      const rm = dv.getUint8(13), rp = dv.getUint8(14);
+      $('ronMin').value = rm; $('ronMinVal').textContent = rm ? rm + ' min' : 'off';
+      $('ronPct').value = rp; $('ronPctVal').textContent = rp + ' %';
+    }
+    const mark = (ok, name) => '<span class="' + (ok ? 'ok' : 'bad') + '">' + name + (ok ? ' ✓' : ' ✗') + '</span>';
+    $('health').style.display = 'block';
+    $('health').innerHTML = mark(health & 1, 'Wi-Fi') + ' · ' + mark(health & 2, 'Qidi') + ' · ' +
+                            mark(health & 4, 'Arco') + ' · fan PWM ' + dv.getUint8(17) + ' %';
   }
 }
 
@@ -181,7 +207,7 @@ function showServo(dv) {
 }
 
 // Writes go out one at a time, in order. Repeated slider / angle commands are merged.
-const MERGE = [3, 5, 6, 7];
+const MERGE = [3, 5, 6, 7, 11, 12];
 function send(cmd, val = 0) {
   if (!cmdChar) { setMsg('Not connected'); return; }
   const last = queue[queue.length - 1];
@@ -206,11 +232,15 @@ fan.addEventListener('input', () => { sliderActive = true; $('sliderVal').textCo
 fan.addEventListener('change', () => { send(3, +fan.value); setTimeout(() => sliderActive = false, 1500); });
 
 // Settings: send when the slider is released
-const mult = $('mult'), minp = $('minp');
-mult.addEventListener('input', () => { settingsActive = true; $('multVal').textContent = '× ' + (mult.value / 10).toFixed(1); });
-minp.addEventListener('input', () => { settingsActive = true; $('minVal').textContent = minp.value + ' %'; });
-mult.addEventListener('change', () => { send(5, +mult.value); setTimeout(() => settingsActive = false, 1500); });
-minp.addEventListener('change', () => { send(6, +minp.value); setTimeout(() => settingsActive = false, 1500); });
+function setting(id, cmd, valId, fmt) {
+  const s = $(id);
+  s.addEventListener('input', () => { settingsActive = true; $(valId).textContent = fmt(+s.value); });
+  s.addEventListener('change', () => { send(cmd, +s.value); setTimeout(() => settingsActive = false, 1500); });
+}
+setting('mult', 5, 'multVal', v => '× ' + (v / 10).toFixed(1));
+setting('minp', 6, 'minVal', v => v + ' %');
+setting('ronMin', 11, 'ronMinVal', v => v ? v + ' min' : 'off');
+setting('ronPct', 12, 'ronPctVal', v => v + ' %');
 
 // Servo calibration
 $('calToggle').onclick = () => send(10, calOn ? 0 : 1);
